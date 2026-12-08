@@ -14,9 +14,10 @@ A screensaver replacement for Omarchy 4.6. It keeps Omarchy's idle, lock, wake, 
 
 ```bash
 omarchy plugin add https://github.com/browinski/omarchy-beat-saver.git --enable
+omarchy-restart-shell
 ```
 
-Enabling the plugin makes it the active clone of Omarchy's idle service and disables the stock idle service. `omarchy plugin disable io.github.browinski.omarchy-beat-saver` restores the stock service.
+Restarting the long-running Omarchy shell makes the newly enabled idle-service clone take effect. Enabling the plugin makes it the active clone of Omarchy's idle service and disables the stock idle service. `omarchy plugin disable io.github.browinski.omarchy-beat-saver` restores the stock service.
 
 ## Preview
 
