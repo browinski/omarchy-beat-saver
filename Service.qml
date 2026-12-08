@@ -53,6 +53,7 @@ Item {
   property string lastEvent: "starting"
   property string lastEventAt: ""
   property bool beatSaverVisible: false
+  property bool captureRequested: false
   property bool previewMode: false
   property real beatSaverBpm: 128.0
   property real beatSaverLevel: 0.0
@@ -90,41 +91,47 @@ Item {
     return true
   }
 
-  function startBeatSaver() {
-    root.beatSaverVisible = true
+  function startBeatSaver(preview) {
+    if (screensaverProcess.running) return false
+    root.previewMode = preview
     root.beatSaverBpm = 128.0
     root.beatSaverLevel = 0.0
+    root.beatSaverPulse = 0.0
     root.beatSaverSource = "starting"
     root.beatSaverMode = "fallback"
-    runProcess(screensaverProcess, "beat detector", "exec python3 \"$HOME/.config/omarchy/plugins/io.github.browinski.omarchy-beat-saver/BeatDetector.py\"")
+    root.captureRequested = true
+    // Both entry points use the same fail-closed lock checks in the detector.
+    return runProcess(screensaverProcess, "beat detector", 'exec python3 "$HOME/.config/omarchy/plugins/io.github.browinski.omarchy-beat-saver/BeatDetector.py"')
   }
 
-  function launchScreensaver() {
-    root.screensaverStartedThisCycle = true
-    root.previewMode = false
-    screensaverLaunchGraceTimer.restart()
-    runProcess(screensaverProcess, "screensaver", "[[ $(omarchy-shell lock isLocked 2>/dev/null) == \"true\" ]] || exec python3 \"$HOME/.config/omarchy/plugins/io.github.browinski.omarchy-beat-saver/BeatDetector.py\"")
-    root.beatSaverVisible = screensaverProcess.running
-  }
-
-  function showPreview() {
-    if (screensaverProcess.running) return "already running"
-    root.previewMode = true
-    root.startBeatSaver()
-    return "preview started"
-  }
-
-  function hidePreview() {
-    if (!root.previewMode) return
+  function stopBeatSaver() {
+    root.captureRequested = false
     root.previewMode = false
     root.beatSaverVisible = false
     if (screensaverProcess.running) screensaverProcess.running = false
   }
 
+  function launchScreensaver() {
+    if (screensaverProcess.running) return
+    root.screensaverStartedThisCycle = true
+    screensaverLaunchGraceTimer.restart()
+    root.startBeatSaver(false)
+  }
+
+  function showPreview() {
+    return root.startBeatSaver(true) ? "preview requested" : "already running"
+  }
+
+  function hidePreview() {
+    if (root.previewMode) root.stopBeatSaver()
+  }
+
   function applyBeatData(line) {
+    if (!root.captureRequested) return
     var data
     try { data = JSON.parse(String(line)) } catch (error) { return }
     if (!data || !isFinite(Number(data.bpm))) return
+    root.beatSaverVisible = true
     root.beatSaverBpm = Math.max(40, Math.min(220, Number(data.bpm)))
     root.beatSaverLevel = Math.max(0, Math.min(1, Number(data.level) || 0))
     root.beatSaverSource = String(data.source || "no-audio-device")
@@ -134,8 +141,7 @@ Item {
 
   function lockSystem(reason) {
     logEvent("lock-system", reason || "requested")
-    root.beatSaverVisible = false
-    if (screensaverProcess.running) screensaverProcess.running = false
+    root.stopBeatSaver()
     screensaverTimer.stop()
     lockTimer.stop()
     screensaverLaunchGraceTimer.stop()
@@ -180,8 +186,7 @@ Item {
     screensaverLaunchGraceTimer.stop()
 
     if (root.idledThisCycle) runProcess(wakeProcess, "wake", "omarchy-system-wake")
-    root.beatSaverVisible = false
-    if (screensaverProcess.running) screensaverProcess.running = false
+    root.stopBeatSaver()
 
     root.idledThisCycle = false
     root.screensaverStartedThisCycle = false
@@ -206,6 +211,8 @@ Item {
   }
 
   function handleScreensaverExited() {
+    root.captureRequested = false
+    root.previewMode = false
     root.beatSaverVisible = false
     // Closing while the user is active is a dismissal, even inside the launch grace.
     if (root.idleEnabled && root.idledThisCycle && root.screensaverStartedThisCycle && !idleMonitor.isIdle) {

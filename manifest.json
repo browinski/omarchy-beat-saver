@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.browinski.omarchy-beat-saver",
   "name": "Omarchy Beat Saver",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "Mateusz Browiński",
   "license": "MIT",
   "description": "Audio-reactive Omarchy screensaver with system or microphone input and a 128 BPM fallback.",

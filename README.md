@@ -40,7 +40,7 @@ By default, the plugin listens to the system output monitor. Choose another inpu
 
 Run `bash ~/.config/omarchy/plugins/io.github.browinski.omarchy-beat-saver/configure.sh microphone` to follow the default microphone, or add `auto` to prefer system output and then try the microphone. Add a BPM argument to change the fallback, for example `bash ~/.config/omarchy/plugins/io.github.browinski.omarchy-beat-saver/configure.sh system 128`. `fallbackBpm` accepts values from 40 to 220.
 
-The capture process starts only when the screensaver starts and stops when input wakes the desktop. If PipeWire capture is unavailable, the visualizer continues at the configured fallback tempo.
+Preview and idle activation require an explicitly unlocked session before starting audio capture. The plugin keeps checking the lock while active and stops capture and closes the overlay if the session locks or lock status cannot be verified. Unlocking does not restart the previous preview or capture. If PipeWire capture is unavailable, the visualizer continues at the configured fallback tempo.
 
 ## Requirements
 

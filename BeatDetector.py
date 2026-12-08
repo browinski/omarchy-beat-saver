@@ -7,6 +7,7 @@ import array
 import json
 import math
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -19,6 +20,9 @@ RATE = 22050
 CHUNK_SECONDS = 0.10
 CHUNK_SAMPLES = int(RATE * CHUNK_SECONDS)
 FALLBACK_BPM = 128.0
+LOCK_CHECK_INTERVAL = 0.15
+LOCK_CHECK_TIMEOUT = 0.35
+stopping = False
 
 
 def run_capture(args: list[str], timeout: float = 1.0) -> str:
@@ -26,6 +30,14 @@ def run_capture(args: list[str], timeout: float = 1.0) -> str:
         return subprocess.run(args, check=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def session_unlocked() -> bool:
+    # Only an explicit, successful "false" permits capture. IPC errors fail closed.
+    if stopping:
+        return False
+    state = run_capture(["omarchy-shell", "lock", "isLocked"], timeout=LOCK_CHECK_TIMEOUT)
+    return state == "false" and not stopping
 
 
 def default_target(kind: str) -> str:
@@ -88,16 +100,20 @@ def start_audio(source: str) -> tuple[subprocess.Popen[bytes] | None, str]:
         target = default_target(mode)
         if not target:
             continue
+        if not session_unlocked():
+            return None, "no-audio-device"
         command = [
             "pw-record", "--target", target, "--format", "s16", "--rate", str(RATE),
             "--channels", "1", "--latency", "50ms", "-",
         ]
         try:
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
-            time.sleep(0.15)
-            if process.poll() is None:
+            time.sleep(0.10)
+            if stopping or process.poll() is None:
                 return process, mode
-            process.wait(timeout=0.1)
+            process.wait()
+            if process.stdout:
+                process.stdout.close()
         except (OSError, subprocess.SubprocessError):
             continue
     return None, "no-audio-device"
@@ -109,14 +125,20 @@ def emit(payload: dict[str, object]) -> None:
 
 
 def _stop_cleanly(_signum: int, _frame: object) -> None:
-    raise KeyboardInterrupt
+    # Do not interrupt Popen between spawning the recorder and saving its handle.
+    global stopping
+    stopping = True
 
 
 def main() -> None:
     signal.signal(signal.SIGTERM, _stop_cleanly)
     signal.signal(signal.SIGINT, _stop_cleanly)
+    if not session_unlocked():
+        return
     requested_source, fallback_bpm = load_config()
-    audio_process, actual_source = start_audio(requested_source)
+    audio_process = None
+    actual_source = "no-audio-device"
+    next_lock_check = 0.0
     levels: deque[float] = deque(maxlen=32)
     onsets: deque[float] = deque(maxlen=9)
     interval_history: deque[float] = deque(maxlen=7)
@@ -127,12 +149,18 @@ def main() -> None:
     smoothed_level = 0.0
 
     try:
-        while True:
+        audio_process, actual_source = start_audio(requested_source)
+        while not stopping:
             now = time.monotonic()
+            if now >= next_lock_check:
+                if not session_unlocked():
+                    break
+                next_lock_check = now + LOCK_CHECK_INTERVAL
             rms = 0.0
             if audio_process and audio_process.stdout and audio_process.poll() is None:
                 try:
-                    raw = audio_process.stdout.read(CHUNK_SAMPLES * 2)
+                    ready, _, _ = select.select([audio_process.stdout], [], [], CHUNK_SECONDS)
+                    raw = os.read(audio_process.stdout.fileno(), CHUNK_SAMPLES * 2) if ready and not stopping else b""
                     if len(raw) >= 2:
                         if len(raw) % 2:
                             raw = raw[:-1]
@@ -185,6 +213,8 @@ def main() -> None:
                     last_fallback_beat = now
                 mode = "fallback"
 
+            if stopping:
+                break
             emit({
                 "bpm": round(bpm, 1),
                 "level": round(smoothed_level, 3),
@@ -193,12 +223,16 @@ def main() -> None:
                 "mode": mode,
             })
     finally:
-        if audio_process and audio_process.poll() is None:
-            audio_process.terminate()
-            try:
-                audio_process.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
-                audio_process.kill()
+        if audio_process:
+            if audio_process.poll() is None:
+                audio_process.terminate()
+                try:
+                    audio_process.wait(timeout=0.15)
+                except subprocess.TimeoutExpired:
+                    audio_process.kill()
+                    audio_process.wait()
+            if audio_process.stdout:
+                audio_process.stdout.close()
 
 
 if __name__ == "__main__":
